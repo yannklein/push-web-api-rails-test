@@ -26,12 +26,14 @@ Open http://localhost:3000 in Chrome, Firefox or Edge, click **Enable push**, th
 
 Everything else is the stock output of `rails new --minimal`.
 
-### 1. `Gemfile`: add the `web-push` gem
+### 1. `Gemfile`: add `web-push`, importmap and Stimulus
 
-It handles payload encryption and VAPID signing. Added with `bundle add web-push`.
+`web-push` handles payload encryption and VAPID signing. `rails new --minimal` ships without JavaScript, so importmap and Stimulus were added to host the push controller. Added with `bundle add web-push importmap-rails stimulus-rails`, then `bin/rails importmap:install stimulus:install`.
 
 ```ruby
 gem "web-push", ">= 3.1"
+gem "importmap-rails", ">= 2.2"
+gem "stimulus-rails", ">= 1.3"
 ```
 
 ### 2. `config/credentials.yml.enc`: VAPID key pair
@@ -143,70 +145,93 @@ class HomeController < ApplicationController
 end
 ```
 
-### 9. `app/views/home/index.html.erb`: the page and its push JavaScript
+### 9. `app/views/home/index.html.erb`: the page
 
-The script registers the service worker, asks for permission, subscribes with the VAPID public key and sends the subscription to Rails. It includes the CSRF token so Rails accepts the POST. On iPhone in a browser tab it shows an Add to Home Screen hint instead. The app has no JavaScript bundler, so the script is inline.
+The markup only. `data-controller="push"` attaches the Stimulus controller, the VAPID public key is passed in as a Stimulus value, and the **Enable push** button calls `push#subscribe`.
 
 ```erb
 <h1>Push Test (Rails)</h1>
 <p><%= notice %></p>
-<p>Status: <strong id="status">…</strong></p>
-<button id="subscribe">Enable push</button>
+
+<div data-controller="push" data-push-vapid-public-key-value="<%= Rails.application.credentials.vapid.public_key %>">
+  <p>Status: <strong data-push-target="status">…</strong></p>
+  <button data-action="push#subscribe">Enable push</button>
+</div>
+
 <%= button_to "Send push from server", push_path %>
+```
 
-<script>
-  const VAPID_PUBLIC_KEY = <%= raw Rails.application.credentials.vapid.public_key.to_json %>
-  const setStatus = (text) => document.getElementById("status").textContent = text
+### 10. `app/javascript/controllers/push_controller.js`: the push JavaScript
 
-  const urlBase64ToUint8Array = (base64) => {
-    const padded = (base64 + "=".repeat((4 - base64.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")
-    return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0))
+When the controller connects, it registers the service worker and, if this browser is already subscribed, sends the subscription to Rails again. `subscribe()` asks for permission, subscribes with the VAPID public key and POSTs the subscription with the CSRF token. On iPhone in a browser tab it shows an Add to Home Screen hint instead. `pin_all_from` in `config/importmap.rb` loads the file automatically.
+
+```js
+import { Controller } from "@hotwired/stimulus"
+
+// Registers the service worker, subscribes to push and sends the subscription to Rails.
+export default class extends Controller {
+  static targets = ["status"]
+  static values = { vapidPublicKey: String }
+
+  connect() {
+    this.#init().catch((error) => this.#setStatus(`error: ${error.message}`))
   }
 
-  // Send the browser's subscription (endpoint + keys) to Rails
-  const saveSubscription = (subscription) => fetch("/push_subscriptions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-CSRF-Token": document.querySelector("meta[name=csrf-token]").content
-    },
-    body: JSON.stringify(subscription)
-  })
+  async subscribe() {
+    if (!this.registration) return
+    if (await Notification.requestPermission() !== "granted") return this.#setStatus("permission denied")
 
-  async function init() {
+    const subscription = await this.registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: this.#urlBase64ToUint8Array(this.vapidPublicKeyValue)
+    })
+    await this.#save(subscription)
+    this.#setStatus("subscribed")
+  }
+
+  async #init() {
     if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
       // iOS only exposes the Push API to web apps opened from the Home Screen
       const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
         (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
       const isStandalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches
-      return setStatus(isIOS && !isStandalone
+      return this.#setStatus(isIOS && !isStandalone
         ? "On iPhone, tap Share → Add to Home Screen, then open the app from the Home Screen icon to enable push"
         : "Push not supported in this browser")
     }
 
-    const registration = await navigator.serviceWorker.register("/service-worker")
-    const existing = await registration.pushManager.getSubscription()
-    if (existing) await saveSubscription(existing)
-    setStatus(existing ? "subscribed" : `not subscribed (permission: ${Notification.permission})`)
-
-    document.getElementById("subscribe").onclick = async () => {
-      if (await Notification.requestPermission() !== "granted") return setStatus("permission denied")
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
-      })
-      await saveSubscription(subscription)
-      setStatus("subscribed")
-    }
+    this.registration = await navigator.serviceWorker.register("/service-worker")
+    const existing = await this.registration.pushManager.getSubscription()
+    if (existing) await this.#save(existing)
+    this.#setStatus(existing ? "subscribed" : `not subscribed (permission: ${Notification.permission})`)
   }
 
-  init().catch((error) => setStatus(`error: ${error.message}`))
-</script>
+  // Send the browser's subscription (endpoint + keys) to Rails
+  #save(subscription) {
+    return fetch("/push_subscriptions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": document.querySelector("meta[name=csrf-token]").content
+      },
+      body: JSON.stringify(subscription)
+    })
+  }
+
+  #setStatus(text) {
+    this.statusTarget.textContent = text
+  }
+
+  #urlBase64ToUint8Array(base64) {
+    const padded = (base64 + "=".repeat((4 - base64.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")
+    return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0))
+  }
+}
 ```
 
-### 10. `app/views/pwa/service-worker.js`: show the notification
+### 11. `app/views/pwa/service-worker.js`: show the notification
 
-Rails generates this file with the push code commented out. The `push` event shows the notification and `notificationclick` opens the app.
+Rails generates this file with the push code commented out. It runs in the service worker, not on the page, so it can't be a Stimulus controller. The `push` event shows the notification and `notificationclick` opens the app.
 
 ```js
 self.addEventListener("push", (event) => {
@@ -220,12 +245,16 @@ self.addEventListener("notificationclick", (event) => {
 })
 ```
 
-### 11. `app/views/layouts/application.html.erb`: link the manifest
+### 12. `app/views/layouts/application.html.erb`: manifest and JavaScript
 
-The generated tag was commented out. iOS needs the manifest (`"display": "standalone"`) to treat the page as a Home Screen web app, which iOS requires for push.
+The manifest tag was generated commented out; it is now on. iOS needs the manifest (`"display": "standalone"`) to treat the page as a Home Screen web app, which iOS requires for push. `bin/rails importmap:install` added `javascript_importmap_tags`, which loads Stimulus and the controller.
 
 ```erb
 <%= tag.link rel: "manifest", href: pwa_manifest_path(format: :json) %>
+<%= javascript_importmap_tags %>
 ```
 
-`app/views/pwa/manifest.json.erb` is the file Rails generates, unchanged.
+### Generated and left unchanged
+
+- `app/views/pwa/manifest.json.erb`, from `rails new`.
+- `config/importmap.rb`, `app/javascript/application.js` and `app/javascript/controllers/{application,index}.js`, from `bin/rails importmap:install` and `bin/rails stimulus:install`. The sample `hello_controller.js` was deleted.

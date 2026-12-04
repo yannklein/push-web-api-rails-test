@@ -18,3 +18,6 @@ group :development, :test do
 end
 
 gem "web-push", ">= 3.1"
+
+gem "importmap-rails", ">= 2.2"
+gem "stimulus-rails", ">= 1.3"
