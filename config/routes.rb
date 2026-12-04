@@ -7,5 +7,4 @@ Rails.application.routes.draw do
 
   root "home#index"
   resources :push_subscriptions, only: :create
-  resource :push, only: :create
 end

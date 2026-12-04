@@ -1,9 +1,8 @@
 <h1>Push Test (Rails)</h1>
-<p><%= notice %></p>
 
 <div data-controller="push" data-push-vapid-public-key-value="<%= Rails.application.credentials.vapid.public_key %>">
   <p>Status: <strong data-push-target="status">…</strong></p>
   <button data-action="push#subscribe">Enable push</button>
 </div>
 
-<%= button_to "Send push from server", push_path %>
+<p>Then send a notification from your terminal: <code>bin/rails push:notify</code></p>
