@@ -1,0 +1,54 @@
+<h1>Push Test (Rails)</h1>
+<p><%= notice %></p>
+<p>Status: <strong id="status">…</strong></p>
+<button id="subscribe">Enable push</button>
+<%= button_to "Send push from server", push_path %>
+
+<script>
+  const VAPID_PUBLIC_KEY = <%= raw Rails.application.credentials.vapid.public_key.to_json %>
+  const setStatus = (text) => document.getElementById("status").textContent = text
+
+  const urlBase64ToUint8Array = (base64) => {
+    const padded = (base64 + "=".repeat((4 - base64.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")
+    return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0))
+  }
+
+  // Send the browser's subscription (endpoint + keys) to Rails
+  const saveSubscription = (subscription) => fetch("/push_subscriptions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": document.querySelector("meta[name=csrf-token]").content
+    },
+    body: JSON.stringify(subscription)
+  })
+
+  async function init() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      // iOS only exposes the Push API to web apps opened from the Home Screen
+      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+      const isStandalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches
+      return setStatus(isIOS && !isStandalone
+        ? "On iPhone, tap Share → Add to Home Screen, then open the app from the Home Screen icon to enable push"
+        : "Push not supported in this browser")
+    }
+
+    const registration = await navigator.serviceWorker.register("/service-worker")
+    const existing = await registration.pushManager.getSubscription()
+    if (existing) await saveSubscription(existing)
+    setStatus(existing ? "subscribed" : `not subscribed (permission: ${Notification.permission})`)
+
+    document.getElementById("subscribe").onclick = async () => {
+      if (await Notification.requestPermission() !== "granted") return setStatus("permission denied")
+      const subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      })
+      await saveSubscription(subscription)
+      setStatus("subscribed")
+    }
+  }
+
+  init().catch((error) => setStatus(`error: ${error.message}`))
+</script>

@@ -1,0 +1,231 @@
+# push-web-api-rails-test
+
+A minimal Rails 8 app that does one thing: web push notifications. A visitor subscribes in the browser, Rails stores the subscription, and a button makes Rails send a push to every subscriber.
+
+## Run
+
+```bash
+bundle install
+bin/rails db:prepare
+bin/rails server
+```
+
+Open http://localhost:3000 in Chrome, Firefox or Edge, click **Enable push**, then **Send push from server**.
+
+- Push needs `localhost` or HTTPS. To test on a phone, deploy the app or expose it through an HTTPS tunnel.
+- On iPhone (iOS 16.4 and later), push only works after the page is added to the Home Screen and opened from there.
+- The VAPID keys are in `config/credentials.yml.enc`, which only `config/master.key` can decrypt. That key is git-ignored. On a fresh clone, delete `config/credentials.yml.enc` and add your own keys (step 2 below).
+
+## How push works here
+
+1. **Browser:** the page registers a service worker and calls `pushManager.subscribe()` with the server's VAPID public key. The browser's push service (FCM, Mozilla or Apple) returns a subscription: an `endpoint` URL plus the `p256dh` and `auth` encryption keys.
+2. **Rails:** stores that subscription. To send a push, it encrypts the payload with the subscription's keys, signs the request with the VAPID private key and POSTs it to the `endpoint`.
+3. **Service worker:** wakes up on the `push` event and shows the notification, even when the page is closed.
+
+## Files created or changed for push
+
+Everything else is the stock output of `rails new --minimal`.
+
+### 1. `Gemfile`: add the `web-push` gem
+
+It handles payload encryption and VAPID signing. Added with `bundle add web-push`.
+
+```ruby
+gem "web-push", ">= 3.1"
+```
+
+### 2. `config/credentials.yml.enc`: VAPID key pair
+
+The key pair identifies this server to push services. The public key goes to the browser, the private key signs each push. Generate a pair with `bin/rails runner 'k = WebPush.generate_key; puts k.public_key, k.private_key'`, then paste it in with `bin/rails credentials:edit`.
+
+```yaml
+vapid:
+  public_key: B...   # 65-byte P-256 public key, base64url
+  private_key: ...   # 32-byte private key, base64url
+```
+
+### 3. `db/migrate/20261204134833_create_push_subscriptions.rb`: subscriptions table
+
+One row per browser that subscribed. Generated with `bin/rails g model PushSubscription endpoint:string:uniq p256dh:string auth:string`. The model is not called `Subscription` because Rails reserves that name.
+
+```ruby
+class CreatePushSubscriptions < ActiveRecord::Migration[8.1]
+  def change
+    create_table :push_subscriptions do |t|
+      t.string :endpoint
+      t.string :p256dh
+      t.string :auth
+
+      t.timestamps
+    end
+    add_index :push_subscriptions, :endpoint, unique: true
+  end
+end
+```
+
+### 4. `app/models/push_subscription.rb`: send a push
+
+`WebPush.payload_send` encrypts the JSON message for this browser and POSTs it to the push service. When the push service says the subscription has expired, it gets deleted.
+
+```ruby
+class PushSubscription < ApplicationRecord
+  validates :endpoint, :p256dh, :auth, presence: true
+
+  def push(title:, body:)
+    WebPush.payload_send(
+      message: { title:, body: }.to_json,
+      endpoint:, p256dh:, auth:,
+      vapid: {
+        subject: "mailto:admin@example.com",
+        public_key: Rails.application.credentials.vapid.public_key,
+        private_key: Rails.application.credentials.vapid.private_key
+      }
+    )
+  rescue WebPush::ExpiredSubscription, WebPush::InvalidSubscription
+    destroy # the browser unsubscribed: forget it
+  end
+end
+```
+
+### 5. `config/routes.rb`: PWA files and two endpoints
+
+The two PWA routes are generated commented out; they are now on. They serve the service worker and manifest from `app/views/pwa/`. `POST /push_subscriptions` saves a browser's subscription and `POST /push` sends a push.
+
+```ruby
+Rails.application.routes.draw do
+  get "up" => "rails/health#show", as: :rails_health_check
+
+  # Serve app/views/pwa/* (manifest + service worker)
+  get "manifest" => "rails/pwa#manifest", as: :pwa_manifest
+  get "service-worker" => "rails/pwa#service_worker", as: :pwa_service_worker
+
+  root "home#index"
+  resources :push_subscriptions, only: :create
+  resource :push, only: :create
+end
+```
+
+### 6. `app/controllers/push_subscriptions_controller.rb`: save a subscription
+
+Takes the JSON from `PushSubscription.toJSON()` (`endpoint` and `keys`). If the same browser subscribes again, its row is updated instead of duplicated.
+
+```ruby
+class PushSubscriptionsController < ApplicationController
+  def create
+    subscription = PushSubscription.find_or_initialize_by(endpoint: params.require(:endpoint))
+    subscription.update!(p256dh: params.dig(:keys, :p256dh), auth: params.dig(:keys, :auth))
+    head :created
+  end
+end
+```
+
+### 7. `app/controllers/pushes_controller.rb`: send a push to everyone
+
+Called by the **Send push from server** button.
+
+```ruby
+class PushesController < ApplicationController
+  def create
+    PushSubscription.find_each do |subscription|
+      subscription.push(title: "Hello from Rails 👋", body: "Sent at #{Time.current.strftime('%H:%M:%S')}")
+    end
+    redirect_to root_path, notice: "Push sent to #{PushSubscription.count} subscription(s)"
+  end
+end
+```
+
+### 8. `app/controllers/home_controller.rb`: the page
+
+```ruby
+class HomeController < ApplicationController
+  def index
+  end
+end
+```
+
+### 9. `app/views/home/index.html.erb`: the page and its push JavaScript
+
+The script registers the service worker, asks for permission, subscribes with the VAPID public key and sends the subscription to Rails. It includes the CSRF token so Rails accepts the POST. On iPhone in a browser tab it shows an Add to Home Screen hint instead. The app has no JavaScript bundler, so the script is inline.
+
+```erb
+<h1>Push Test (Rails)</h1>
+<p><%= notice %></p>
+<p>Status: <strong id="status">…</strong></p>
+<button id="subscribe">Enable push</button>
+<%= button_to "Send push from server", push_path %>
+
+<script>
+  const VAPID_PUBLIC_KEY = <%= raw Rails.application.credentials.vapid.public_key.to_json %>
+  const setStatus = (text) => document.getElementById("status").textContent = text
+
+  const urlBase64ToUint8Array = (base64) => {
+    const padded = (base64 + "=".repeat((4 - base64.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")
+    return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0))
+  }
+
+  // Send the browser's subscription (endpoint + keys) to Rails
+  const saveSubscription = (subscription) => fetch("/push_subscriptions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": document.querySelector("meta[name=csrf-token]").content
+    },
+    body: JSON.stringify(subscription)
+  })
+
+  async function init() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      // iOS only exposes the Push API to web apps opened from the Home Screen
+      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+      const isStandalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches
+      return setStatus(isIOS && !isStandalone
+        ? "On iPhone, tap Share → Add to Home Screen, then open the app from the Home Screen icon to enable push"
+        : "Push not supported in this browser")
+    }
+
+    const registration = await navigator.serviceWorker.register("/service-worker")
+    const existing = await registration.pushManager.getSubscription()
+    if (existing) await saveSubscription(existing)
+    setStatus(existing ? "subscribed" : `not subscribed (permission: ${Notification.permission})`)
+
+    document.getElementById("subscribe").onclick = async () => {
+      if (await Notification.requestPermission() !== "granted") return setStatus("permission denied")
+      const subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      })
+      await saveSubscription(subscription)
+      setStatus("subscribed")
+    }
+  }
+
+  init().catch((error) => setStatus(`error: ${error.message}`))
+</script>
+```
+
+### 10. `app/views/pwa/service-worker.js`: show the notification
+
+Rails generates this file with the push code commented out. The `push` event shows the notification and `notificationclick` opens the app.
+
+```js
+self.addEventListener("push", (event) => {
+  const { title, body } = event.data ? event.data.json() : { title: "Push received" }
+  event.waitUntil(self.registration.showNotification(title, { body }))
+})
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close()
+  event.waitUntil(clients.openWindow("/"))
+})
+```
+
+### 11. `app/views/layouts/application.html.erb`: link the manifest
+
+The generated tag was commented out. iOS needs the manifest (`"display": "standalone"`) to treat the page as a Home Screen web app, which iOS requires for push.
+
+```erb
+<%= tag.link rel: "manifest", href: pwa_manifest_path(format: :json) %>
+```
+
+`app/views/pwa/manifest.json.erb` is the file Rails generates, unchanged.
