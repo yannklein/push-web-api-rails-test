@@ -6,7 +6,7 @@ A minimal Rails 8 app for one use case: **a rake task sends a push notification 
 
 ```bash
 bundle install
-rails db:prepare
+rails db:migrate
 rails server
 ```
 
@@ -135,7 +135,11 @@ export default class extends Controller {
     this.#init().catch((error) => this.#setStatus(`error: ${error.message}`))
   }
 
-  async subscribe() {
+  subscribe() {
+    this.#subscribe().catch((error) => this.#setStatus(`error: ${error.message}`))
+  }
+
+  async #subscribe() {
     if (!this.registration) return
     if (await Notification.requestPermission() !== "granted") return this.#setStatus("permission denied")
 
