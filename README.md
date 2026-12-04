@@ -6,19 +6,19 @@ A minimal Rails 8 app for one use case: **a rake task sends a push notification 
 
 ```bash
 bundle install
-bin/rails db:prepare
-bin/rails server
+rails db:prepare
+rails server
 ```
 
 1. Open http://localhost:3000 in Chrome, Firefox or Edge and click **Enable push**.
 2. In another terminal, send a notification:
 
 ```bash
-bin/rails push:notify
+rails push:notify
 ```
 
 ```bash
-bin/rails "push:notify[Hi,This is a custom message]"
+rails "push:notify[Hi,This is a custom message]"
 ```
 
 The notification shows up even after the tab is closed.
@@ -48,7 +48,7 @@ gem "web-push", ">= 3.1"
 
 ### 2. `config/credentials.yml.enc`: VAPID key pair
 
-The key pair identifies this server to push services. The public key goes to the browser, the private key signs each push. Generate a pair with `bin/rails runner 'k = WebPush.generate_key; puts k.public_key, k.private_key'`, then paste it in with `bin/rails credentials:edit`.
+The key pair identifies this server to push services. The public key goes to the browser, the private key signs each push. Generate a pair with `rails runner 'k = WebPush.generate_key; puts k.public_key, k.private_key'`, then paste it in with `rails credentials:edit`.
 
 ```yaml
 vapid:
@@ -116,7 +116,7 @@ end
   <button data-action="push#subscribe">Enable push</button>
 </div>
 
-<p>Then send a notification from your terminal: <code>bin/rails push:notify</code></p>
+<p>Then send a notification from your terminal: <code>rails push:notify</code></p>
 ```
 
 ### 7. `app/javascript/controllers/push_controller.js`: subscribe in the browser
@@ -203,7 +203,7 @@ end
 
 ### 9. `db/migrate/20261204134833_create_push_subscriptions.rb`: subscriptions table
 
-One row per browser that subscribed. Generated with `bin/rails g model PushSubscription endpoint:string:uniq p256dh:string auth:string`. The model is not called `Subscription` because Rails reserves that name.
+One row per browser that subscribed. Generated with `rails g model PushSubscription endpoint:string:uniq p256dh:string auth:string`. The model is not called `Subscription` because Rails reserves that name.
 
 ```ruby
 class CreatePushSubscriptions < ActiveRecord::Migration[8.1]
