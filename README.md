@@ -24,16 +24,14 @@ Open http://localhost:3000 in Chrome, Firefox or Edge, click **Enable push**, th
 
 ## Files created or changed for push
 
-Everything else is the stock output of `rails new --minimal`.
+Everything else is a standard Rails app with Stimulus.
 
-### 1. `Gemfile`: add `web-push`, importmap and Stimulus
+### 1. `Gemfile`: add the `web-push` gem
 
-`web-push` handles payload encryption and VAPID signing. `rails new --minimal` ships without JavaScript, so importmap and Stimulus were added to host the push controller. Added with `bundle add web-push importmap-rails stimulus-rails`, then `bin/rails importmap:install stimulus:install`.
+It handles payload encryption and VAPID signing. Added with `bundle add web-push`.
 
 ```ruby
 gem "web-push", ">= 3.1"
-gem "importmap-rails", ">= 2.2"
-gem "stimulus-rails", ">= 1.3"
 ```
 
 ### 2. `config/credentials.yml.enc`: VAPID key pair
@@ -163,7 +161,7 @@ The markup only. `data-controller="push"` attaches the Stimulus controller, the 
 
 ### 10. `app/javascript/controllers/push_controller.js`: the push JavaScript
 
-When the controller connects, it registers the service worker and, if this browser is already subscribed, sends the subscription to Rails again. `subscribe()` asks for permission, subscribes with the VAPID public key and POSTs the subscription with the CSRF token. On iPhone in a browser tab it shows an Add to Home Screen hint instead. `pin_all_from` in `config/importmap.rb` loads the file automatically.
+When the controller connects, it registers the service worker and, if this browser is already subscribed, sends the subscription to Rails again. `subscribe()` asks for permission, subscribes with the VAPID public key and POSTs the subscription with the CSRF token. On iPhone in a browser tab it shows an Add to Home Screen hint instead.
 
 ```js
 import { Controller } from "@hotwired/stimulus"
@@ -245,16 +243,12 @@ self.addEventListener("notificationclick", (event) => {
 })
 ```
 
-### 12. `app/views/layouts/application.html.erb`: manifest and JavaScript
+### 12. `app/views/layouts/application.html.erb`: link the manifest
 
-The manifest tag was generated commented out; it is now on. iOS needs the manifest (`"display": "standalone"`) to treat the page as a Home Screen web app, which iOS requires for push. `bin/rails importmap:install` added `javascript_importmap_tags`, which loads Stimulus and the controller.
+The generated tag was commented out. iOS needs the manifest (`"display": "standalone"`) to treat the page as a Home Screen web app, which iOS requires for push.
 
 ```erb
 <%= tag.link rel: "manifest", href: pwa_manifest_path(format: :json) %>
-<%= javascript_importmap_tags %>
 ```
 
-### Generated and left unchanged
-
-- `app/views/pwa/manifest.json.erb`, from `rails new`.
-- `config/importmap.rb`, `app/javascript/application.js` and `app/javascript/controllers/{application,index}.js`, from `bin/rails importmap:install` and `bin/rails stimulus:install`. The sample `hello_controller.js` was deleted.
+`app/views/pwa/manifest.json.erb` is the file Rails generates, unchanged.
